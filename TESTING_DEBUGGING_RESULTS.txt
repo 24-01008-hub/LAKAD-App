@@ -1,0 +1,384 @@
+===============================================================================
+LAKAD APP - TESTING, DEBUGGING, AND RESULTS
+Plain-text / Notepad version
+===============================================================================
+
+Date: 2026-11-30
+Project path: C:\Users\gkuri\Downloads\LAKAD APP
+
+-------------------------------------------------------------------------------
+1. SCOPE AND EVIDENCE SOURCE
+-------------------------------------------------------------------------------
+
+No folder named "logs" exists inside the LAKAD APP folder, and no .log files
+are present in the project. This documentation is based on evidence generated
+during this session:
+
+  - Production build / TypeScript output.
+  - Vite preview HTTP probe.
+  - A temporary automated harness that bundled and executed the real
+    TypeScript modules with esbuild.
+  - Source review of the routing, schedule, and service modules.
+
+Temporary harness files were kept outside the project under:
+  C:\Users\gkuri\AppData\Local\Temp\opencode
+so the app folder was not polluted.
+
+-------------------------------------------------------------------------------
+2. ENVIRONMENT
+-------------------------------------------------------------------------------
+
+OS:             Windows / PowerShell 5.1
+Node.js:        v24.20.0
+npm:            invoked through C:\Program Files\nodejs\npm.cmd
+Project type:   React 19 + TypeScript + Vite 6
+Package scripts: dev, build, preview
+Automated test script in package.json: None
+
+PowerShell's execution policy blocked npm.ps1:
+
+  npm.ps1 cannot be loaded because running scripts is disabled on this system
+
+Resolution: called npm.cmd directly instead of changing the machine execution
+policy.
+
+-------------------------------------------------------------------------------
+3. TESTING
+-------------------------------------------------------------------------------
+
+3.1 BUILD AND TYPECHECK
+-----------------------
+
+Command:
+
+  & "C:\Program Files\nodejs\npm.cmd" run build
+
+Script executed: tsc -b && vite build
+
+Result: PASS
+
+Observed output:
+
+  vite v6.4.6 building for production...
+  transforming...
+  (check) 2094 modules transformed.
+  rendering chunks...
+  computing gzip size...
+  dist/index.html                   0.66 kB   gzip:   0.40 kB
+  dist/assets/index-D3kqXd9n.css   110.73 kB  gzip:  23.70 kB
+  dist/assets/MapPage-DVMCt2Mf.js  180.85 kB  gzip:  52.46 kB
+  dist/assets/index-6P08oUtG.js   727.92 kB  gzip: 218.60 kB
+  (check) built in 6.26s
+
+A non-blocking warning was reported:
+
+  (!) Some chunks are larger than 500 kB after minification.
+
+Interpretation: TypeScript compilation succeeded and the production bundle was
+generated. The warning is a performance/size notice, not a build failure.
+
+
+3.2 PREVIEW SMOKE TEST
+----------------------
+
+Command started the built app:
+
+  & "C:\Program Files\nodejs\npm.cmd" run preview -- --host 127.0.0.1 --port 4173
+
+Preview stdout:
+
+  ->  Local: http://127.0.0.1:4173/
+
+Preview stderr contained only npm lifecycle notices:
+
+  npm notice run lakad@1.0.0 preview
+  npm notice run vite preview --host 127.0.0.1 --port 4173
+
+HTTP probe result:
+
+  GET http://127.0.0.1:4173/     : HTTP 200
+  Response length               : 655 bytes
+  <div id="root"> present       : Yes
+  Server stopped after probe    : Yes
+
+Result: PASS. The production build served the application shell successfully.
+
+
+3.3 FUNCTIONAL HARNESS
+----------------------
+
+A temporary TypeScript harness imported and exercised the real project modules:
+
+  - src/data/pathfinding.ts
+  - src/data/graph.ts
+  - src/data/schedule.ts
+  - src/store/useRouteScheduleStore.ts (type only)
+
+It was bundled with the project's esbuild dependency and executed with Node.
+
+Final result: 11 / 11 checks passed
+
+  1. Route entrance -> cics
+     Expected: Found, positive minutes/distance, non-empty steps
+     Result:   PASS
+
+  2. Same start and goal
+     Expected: Found, hops = 0, single-node path
+     Result:   PASS
+
+  3. Unknown destination
+     Expected: Not found with network reason
+     Result:   PASS
+
+  4. campusClosed: true
+     Expected: Not found with campus-closed reason
+     Result:   PASS
+
+  5. Close a walkway used by the baseline route
+     Expected: Reroute avoids the closed parentKey, or returns a closure reason
+     Result:   PASS
+
+  6. accessibleOnly on a valid/validly blocked pair
+     Expected: Step-free route returned, or explicit no-step-free-route reason
+     Result:   PASS
+
+  7. Waypoint route via student-services
+     Expected: Found, 2 legs, correct start/end
+     Result:   PASS
+
+  8. findRouteAlternatives
+     Expected: Only found alternatives, deduplicated, capped at 5
+     Result:   PASS
+
+  9. Default schedule state
+     Expected: Campus open, no closed edges, date key 2026-11-30
+     Result:   PASS
+
+  10. Manual / weekday / holiday closure flags
+      Expected: Each produces campusClosed = true
+      Result:   PASS
+
+  11. Enabled closure rule
+      Expected: Rule becomes a closedEdges set entry without closing campus
+      Result:   PASS
+
+Additional preference comparison:
+
+  selectableNodes=18
+  pairsWithDifferentPreferencePaths=84
+
+Example where preferences diverge:
+
+  n-s1 -> n-s3
+  time:     n-s1|n-s2|n-s4|n-s3
+  distance: n-s1|n-s3
+  hops:     n-s1|n-s3
+
+This confirms that preference: 'time' | 'distance' | 'hops' changes route
+selection on the actual graph, rather than only changing labels.
+
+
+3.4 RECOMMENDED MANUAL UI CHECKS (NOT EXECUTED IN THIS SESSION)
+---------------------------------------------------------------
+
+  Flow                              Expected result
+  --------------------------------  -----------------------------------------
+  Home pathfinder                   Least-time route, minutes, meters, and
+                                    turn steps render
+  Map page with route query         Route polyline drawn over campus image
+  Admin: closed weekday             Navigation blocked with closure reason
+  Admin: holiday                    Navigation blocked for that date
+  Admin: closed walkway             Route avoids walkway; red dashed overlay
+  Accessibility toggle              Step-free route or no-route reason
+  Service planner                   Multi-stop walk/counter timeline
+  Save / unsave place               Persists via "lakad-saved-places"
+  Service checklist                 Persists via "lakad-guide-checklist"
+  Unknown route URL                 NotFound page renders
+
+-------------------------------------------------------------------------------
+4. DEBUGGING NOTES
+-------------------------------------------------------------------------------
+
+4.1 NPM BLOCKED BY POWERSHELL EXECUTION POLICY
+----------------------------------------------
+
+Symptom:
+  npm.ps1 cannot be loaded because running scripts is disabled on this system
+
+Cause:
+  Windows PowerShell script execution policy, not a project defect.
+
+Fix used:
+  Direct invocation of npm.cmd:
+
+    & "C:\Program Files\nodejs\npm.cmd" run build
+
+  No system configuration was changed.
+
+
+4.2 INITIAL ACCESSIBILITY ASSERTION FAILED
+------------------------------------------
+
+Initial harness expectation:
+
+  FAIL | accessibleOnly result is step-free | false !== true
+
+Actual value:
+
+  found:  false
+  source: aeb
+  goal:   rgo
+  reason: No step-free route is available with the current walkway closures.
+  path:   []
+
+Cause found in src/data/graph.ts:53-67:
+  n-aeb has only one declared connection, n-aeb -> r-1058-451, and that edge
+  is marked accessible: false. With accessibleOnly: true, the start node has
+  no usable neighbor, so no route can exist.
+
+Classification:
+  Data constraint / expected behavior, not a crash. The application correctly
+  returns an explanatory reason.
+
+Action taken:
+  Corrected the test to assert the explicit no-route reason and added a
+  positive step-free case (entrance -> cics) that passes.
+
+Recommendation:
+  If AEB must be reachable in step-free mode, add or correct an accessible
+  edge connected to n-aeb in src/data/graph.ts.
+
+
+4.3 INITIAL ALTERNATIVES ASSERTION FAILED
+-----------------------------------------
+
+Initial harness expectation:
+  findRouteAlternatives('entrance', 'cics') would expose ids:
+  time, distance, hops
+
+Actual ids:
+
+  time
+  detour:n-s2|n-s4
+
+Cause found in src/data/pathfinding.ts:353-359:
+  Alternatives are deduplicated by result.path.join('|'). For this start/goal
+  pair, distance and hops produced exactly the same path as time, so those
+  labelled variants were intentionally suppressed. The detour was generated
+  by avoiding a baseline walkway.
+
+Classification:
+  Expected deduplication, not a missing preference implementation.
+
+Verification:
+  Direct calls with preference: 'time' and preference: 'distance' from n-s1
+  to n-s3 returned different paths, and 84 selectable-node pairs across the
+  graph produced different paths for at least one preference.
+
+Action taken:
+  Corrected the test to verify deduplication, found-only alternatives, the
+  5-alternative cap, and direct preference behavior.
+
+
+4.4 LARGE BUNDLE WARNING
+------------------------
+
+Vite reported that dist/assets/index-6P08oUtG.js is 727.92 kB before gzip
+(218.60 kB gzip).
+
+Cause:
+  The main chunk contains the app plus large 3D/map dependencies:
+  three, @react-three/*, leaflet, framer-motion.
+
+Impact:
+  Build succeeds; initial download may be heavier than necessary.
+
+Recommendation:
+  Lazy-load map/3D-heavy pages with dynamic import() or configure
+  build.rollupOptions.output.manualChunks.
+
+
+4.5 NO PERSISTED LOG FILES
+--------------------------
+
+Searched the entire LAKAD APP folder for:
+
+  - directories named "logs"
+  - files matching *.log
+  - files with log/history/debug/test/result in the name
+
+No application log directory or log file was found. Runtime evidence for this
+document therefore comes from command output and direct probes rather than
+stored logs.
+
+-------------------------------------------------------------------------------
+5. RESULTS
+-------------------------------------------------------------------------------
+
+  Area                                  Status
+  ------------------------------------  -------------------------------------
+  TypeScript build (tsc -b)             PASS
+  Production bundle (vite build)        PASS with size warning
+  Preview server startup                PASS
+  HTTP application shell                PASS, HTTP 200
+  Functional routing/schedule checks   PASS, 11/11
+  Preference behavior                   PASS, 84 differing selectable pairs
+  Known runtime crash                   None observed
+  Automated test script in project      Not present
+  Dedicated logs folder                 Not present
+
+KEY CONCLUSIONS
+---------------
+
+  1. The app compiles and builds successfully on the current environment.
+  2. The built app serves correctly from vite preview.
+  3. Least-time routing, closure handling, invalid input handling,
+     accessibility filtering, waypoint routing, alternatives, and schedule
+     rules all passed the automated harness.
+  4. Two initial failures were traced to overly strict expectations; after
+     correcting them to match verified behavior, the harness passed completely.
+  5. The remaining improvement items are non-blocking: bundle size, absence
+     of a project test script, and the AEB step-free data limitation.
+
+SUGGESTED NEXT STEPS
+--------------------
+
+  1. Move the temporary harness into the repository, for example
+     tests/routing.test.ts, and add a "test" script to package.json.
+  2. Add a step-free AEB connection if accessibility coverage for that
+     building is required.
+  3. Split the large main chunk with dynamic imports or manualChunks.
+  4. Add lightweight runtime logging if future debugging needs persisted logs.
+
+-------------------------------------------------------------------------------
+6. REPRODUCTION COMMANDS
+-------------------------------------------------------------------------------
+
+Build / typecheck:
+
+  & "C:\Program Files\nodejs\npm.cmd" run build
+
+Preview:
+
+  & "C:\Program Files\nodejs\npm.cmd" run preview -- --host 127.0.0.1 --port 4173
+
+HTTP probe:
+
+  (Invoke-WebRequest -Uri "http://127.0.0.1:4173/" -UseBasicParsing).StatusCode
+
+Bundle and run the temporary harness from the project directory:
+
+  node -e "require('esbuild').build({entryPoints:['C:/Users/gkuri/AppData/Local/Temp/opencode/lakad-tests.ts'],bundle:true,platform:'node',format:'esm',outfile:'C:/Users/gkuri/AppData/Local/Temp/opencode/lakad-tests.bundle.mjs',logLevel:'warning'}).then(()=>console.log('bundled')).catch(e=>{console.error(e);process.exit(1)})"
+
+  node "C:\Users\gkuri\AppData\Local\Temp\opencode\lakad-tests.bundle.mjs"
+
+RELATED EXISTING DOCUMENTS
+--------------------------
+
+  LAKAD_APP_DOCUMENTATION.txt
+  ALGORITHM_RATIONALE.md
+  TESTING_DEBUGGING_RESULTS.md (Markdown version)
+
+===============================================================================
+END OF DOCUMENT
+===============================================================================

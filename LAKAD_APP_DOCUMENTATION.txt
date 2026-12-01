@@ -1,0 +1,295 @@
+===============================================================================
+LAKAD APP - FOLDER DOCUMENTATION
+Algorithm and Data Structure Guide
+===============================================================================
+
+-------------------------------------------------------------------------------
+1. WHAT THE APP IS
+-------------------------------------------------------------------------------
+LAKAD is a campus pathfinding web application built with
+React 19 + TypeScript + Vite. It lets a user pick a starting stop and a
+destination, then shows the LEAST-TIME walking route, turn-by-turn
+directions, walking minutes, distance, accessibility status, and the path
+drawn on a campus map. The goal is solving the route, not merely locating a
+building.
+
+Entry flow:
+  index.html -> src/main.tsx -> src/App.tsx -> src/router.tsx -> pages
+Core algorithm files:
+  src/data/graph.ts, src/data/pathfinding.ts, src/data/schedule.ts,
+  src/data/servicePaths.ts, src/data/services.ts
+Core data files:
+  src/data/campus.ts, src/data/campusGeo.ts
+State:
+  src/store/useAppStore.ts (saved places)
+  src/store/useRouteScheduleStore.ts (closures, holidays, accessibility)
+
+-------------------------------------------------------------------------------
+2. PRIMARY ALGORITHM: GREEDY LEAST-TIME PATH (DIJKSTRA)
+-------------------------------------------------------------------------------
+Classification: GREEDY (best-first selection) with edge relaxation.
+It is NOT divide-and-conquer. The problem is never split into independent
+subproblems and there is no recursion. The solution is built iteratively,
+one node at a time.
+
+Main implementation:
+  src/data/pathfinding.ts  findShortestPath()  (public wrapper + timing)
+  src/data/pathfinding.ts  lowestScore()       (greedy minimum selection)
+  src/data/graph.ts        edgeMinutes()       (nonnegative walking costs)
+
+Edge weights:
+  Each GraphEdge may declare explicit minutes for slower corridors.
+  Otherwise edgeMinutes() derives time from Euclidean distance at
+  WALK_SPEED_METERS_PER_MINUTE = 80. Every returned time is at least 1.
+
+Why it is greedy:
+At each iteration the algorithm selects, from the current frontier of
+candidate nodes, the one with the SMALLEST known walking time from the start.
+That is the greedy choice. Because every edge time is nonnegative, this
+choice is provably optimal, which makes it Dijkstra's algorithm rather than a
+heuristic approximation like pure greedy best-first search.
+
+Greedy choice function:
+  lowestScore() scans the "open" set and returns the id with minimum
+  minutes value.
+
+Pseudocode of the algorithm:
+
+    minutes[start] = 0
+    open = { start }
+    cameFrom = empty
+    visited = []
+
+    while open is not empty:
+        current = node in open with the lowest minutes[current]     <-- GREEDY
+        remove current from open
+        visited.append(current)
+        if current == goal: break
+
+        for each (neighbor, edge) adjacent to current:
+            if edge is closed for the active day: skip
+            if accessibleOnly and edge has steps: skip
+            candidate = minutes[current] + edgeMinutes(edge)
+            if candidate < minutes[neighbor]:                      <-- RELAX
+                minutes[neighbor] = candidate
+                cameFrom[neighbor] = current
+                add neighbor to open
+
+    reconstruct the path by following cameFrom from goal back to start
+
+RouteOptions supplied by the active schedule:
+  campusClosed    block all navigation
+  closedEdges     Set of edgeKey(a,b) values to skip
+  accessibleOnly  skip edges where accessible: false
+
+getScheduleStatus() in src/data/schedule.ts converts the persisted admin
+state for the current date into these pure options. Closed edges are also
+drawn as red dashed overlays in CampusMap.tsx.
+
+Result object (RouteResult):
+  found, source, goal, path[], hops, visited[], cost, minutes,
+  distanceMeters, steps[], elapsedMs, accessible, reason?
+The UI displays minutes, meters, steps, compute time, and closure reasons in
+ExploreHome.tsx, MapPage.tsx, Services.tsx, and PlaceDetails.tsx.
+
+Second greedy use - service search (src/data/services.ts):
+  findServiceMatches() scores every campus query by keyword matches,
+  filters out zero-score entries, sorts by score descending, and keeps
+  the top 5. This is greedy ranking: repeatedly prefer the highest score.
+  It is a linear scan over the campus query list, not a tree search.
+  MapPage.tsx and Discover.tsx use simple linear .filter() search.
+
+-------------------------------------------------------------------------------
+3. DATA STRUCTURES: NODES, EDGES, GRAPH, SETS AND MAPS
+-------------------------------------------------------------------------------
+
+GraphNode (src/data/graph.ts)
+  { id, x, z, building?, label?, selectable? }
+  A node is a point on the drawn road network: a building access point, a
+  named junction, or an intersection generated where map lines cross. NODES
+  is derived from ROAD_NODES in campusGeo.ts, so the route cannot cut across
+  empty space between buildings. Building nodes link to campus.ts records:
+  n-gate -> entrance, n-cics -> cics, n-steer -> steer-hub, etc.
+
+GraphEdge (src/data/graph.ts)
+  { a, b, label?, minutes?, accessible? } is a LOGICAL road line traced from
+  the black lines on campus-map.png. 13 roads are declared in EDGES. Edges
+  are UNDIRECTED: both directions are considered during search. edgeKey(a,b)
+  returns a sorted "a|b" identifier used by admin closure rules.
+  edgeMinutes() returns the nonnegative time cost, and isAccessibleEdge()
+  reports whether the road is step-free.
+
+GraphSegment (src/data/graph.ts)
+  { id, a, b, parentKey, walkway, distance, minutes, accessible } is one
+  drawn road segment between adjacent junctions. campusGeo.ts splits the 13
+  road lines at crossings and snapped building points into 28 segments. A
+  segment inherits its closure key, label, minutes, and accessibility from
+  its parent road; its minutes are proportional to its length.
+
+Adjacency list (the main graph representation)
+  graph.ts builds ADJ from SEGMENTS. pathfinding.ts calls segmentsFrom() for
+  each popped node instead of scanning every edge or storing a full matrix.
+  Only physically connected road segments become neighbors, so turns are
+  possible only where the drawn lines actually meet.
+
+Hash map / dictionary
+  NODE_MAP = Object.fromEntries(NODES.map(...)) gives O(1) lookup by id.
+  EDGE_MAP in graph.ts gives O(1) lookup by edgeKey.
+
+Set
+  const open = new Set([start]) is the frontier. A Set prevents duplicate
+  entries and allows O(1) add/delete; Dijkstra repeatedly picks and removes
+  the minimum element from this collection. closedEdges is also a Set, used
+  to skip unavailable walkways in O(1).
+
+Distance table and predecessor map
+  minutes: Record<string, number> holds the current best walking time from
+  the start to each discovered node. distance: Record<string, number>
+  separately accumulates meters for display. cameFrom: Record<string,string>
+  stores the parent of each node. Following cameFrom backward from the goal
+  reconstructs the final path. Collectively, all cameFrom links form a
+  LEAST-TIME PATH TREE rooted at the start node: every reachable node has
+  exactly one parent in the final best-known route.
+
+Arrays
+  NODES, EDGES, BUILDINGS, CAMPUS_QUERIES, and savedIds are indexable lists
+  traversed with for/forEach/map/filter/reduce/sort.
+
+GRAPH vs TREE - IMPORTANT DISTINCTION
+  A tree is a connected acyclic graph with exactly one path between any
+  two nodes. The LAKAD walkway network is a GRAPH, not a tree, because it
+  contains cycles, for example:
+      n-s3 -> n-services -> n-waiting -> n-s3
+  It also offers alternate routes, which is exactly why a shortest-path
+  algorithm is needed. There is NO explicit binary tree, binary search
+  tree, heap, or recursive tree traversal implemented in the code.
+
+-------------------------------------------------------------------------------
+4. TREES AND NODES IN THE OVERALL WEBSITE / APPLICATION STRUCTURE
+-------------------------------------------------------------------------------
+
+React component tree (UI hierarchy)
+  src/main.tsx renders <App>.
+  src/App.tsx:5-10 wraps MotionConfig -> RouterProvider.
+  src/router.tsx:19-47 defines a root Layout node with nested children
+  route nodes: /, /explore, /discover, /map, /services, /services/:serviceId,
+  /places/:id, /saved, /profile, /leader, /about, /login, /signup, /admin,
+  and *.
+  React Router walks this route tree to decide which page node to render.
+  Each page is a parent node that renders child component nodes, e.g.
+  ExploreHome -> Parallax / PlaceCard / Button, and
+  MapPage -> CampusMap -> Leaflet markers and polylines (CampusMap.tsx:116).
+  The browser DOM is the resulting visual tree; React compares the virtual
+  DOM tree before/after state changes to update only changed nodes.
+
+Nested data tree (buildings -> offices -> services)
+  src/data/campus.ts:3-19 defines CampusBuilding with an offices[] field;
+  each office has a services[] field (campus.ts:17).
+  Example hierarchy:
+    FDC building (campus.ts:155-175)
+      -> ICT Office office
+         -> "Student ID", "ID pickup", "ID replacement"
+      -> Disciplinary Office office
+         -> "Discipline matters", "Confiscated ID claim", ...
+  Pages traverse this tree with .map()/.filter() to render cards and stats
+  (SavedPlaces.tsx:11,34-35; PlaceDetails.tsx).
+
+Service-guide tree (guides -> documents -> steps -> map legs)
+  src/data/serviceGuides.ts holds ENROLLMENT_PLANS for new students,
+  transferees/shifters, and returning students, plus generated plans for the
+  other campus services. Each plan documents the papers to prepare, offices
+  to visit in order, college-specific building targets, tips, and cautions.
+  src/pages/ServiceGuidePage.tsx renders that tree as a saved checklist:
+  documents and counters toggle through useChecklistStore, while each step
+  calls findShortestPath() from the previous counter and links the leg to
+  /map with ?from=&destination=&service=&queue=.
+
+Coordinate / road-line lookup tables
+  src/data/campusGeo.ts maps building id and named graph node id -> pixel
+  coordinate. WALKWAY_LINES stores the drawn polyline for each logical
+  walkway; segmentIntersection() splits those lines wherever roads cross,
+  producing ROAD_NODES and ROAD_SEGMENT_GEOMETRIES. routeToImagePositions()
+  converts the resulting node path into polyline points on the Leaflet image
+  map, and walkwayToImagePositions() draws a full closed walkway.
+
+State nodes
+  src/store/useAppStore.ts:10-27 is one Zustand store holding savedIds[].
+  toggleSaved() adds/removes an id; persist() writes the array to
+  localStorage under the key "lakad-saved-places".
+  src/store/useChecklistStore.ts persists checkedIds[] under the key
+  "lakad-guide-checklist". Guide ids are prefixed by service and enrollment
+  stage so resetting one guide does not clear the others.
+
+-------------------------------------------------------------------------------
+5. COMPLEXITY ANALYSIS
+-------------------------------------------------------------------------------
+V = 28 road nodes, E = 28 road segments (fixed, small dataset).
+
+  Build adjacency list .......... O(E)
+  Greedy scan lowestScore() ..... O(V) per iteration, up to V iterations
+  Overall Dijkstra .............. O(V^2 + E) time, O(V + E) space
+  Path reconstruction ........... O(V)
+  Step generation ............... O(V)
+  Service keyword search ........ O(Q*K) with Q = 21 queries, K keywords
+  Filtering buildings ........... O(B), B = 12 buildings
+
+Note: replacing the linear lowestScore() scan with a binary min-heap would
+reduce Dijkstra to O((V + E) log V). It is unnecessary here because the
+graph has only 28 nodes, so the simple linear scan is fast and readable.
+
+-------------------------------------------------------------------------------
+6. QUICK FILE MAP
+-------------------------------------------------------------------------------
+  src/data/graph.ts          Nodes, edges, minutes, accessibility, edgeKey
+  src/data/pathfinding.ts    Dijkstra greedy least-time path, RouteResult
+  src/data/schedule.ts       Active closures/holidays -> RouteOptions
+  src/data/servicePaths.ts   Multi-stop service routes and queue estimates
+  src/data/campus.ts          Buildings, offices, services, categories
+  src/data/campusGeo.ts       Pixel coordinates, waypoints, map conversions
+  src/data/services.ts        Query keywords and greedy search ranking
+  src/router.tsx              Route tree (parent Layout + child pages)
+  src/App.tsx                 Root React component node
+  src/pages/ExploreHome.tsx   Calls findShortestPath with schedule options
+  src/pages/MapPage.tsx       Draws least-time route and closed walkways
+  src/pages/PlaceDetails.tsx  Uses findShortestPath for gate-to-place route
+  src/pages/Services.tsx      Uses estimateService with schedule options
+  src/pages/Admin.tsx         Manages closed days, holidays, walkway rules
+  src/pages/Discover.tsx      Linear building filter
+  src/pages/SavedPlaces.tsx   Reads savedIds from the Zustand store
+  src/components/CampusMap.tsx  Faint road lines, route line, closed-walkway overlays
+  src/store/useAppStore.ts    Persisted saved-places state
+  src/store/useRouteScheduleStore.ts  Persisted route-rule state
+
+-------------------------------------------------------------------------------
+7. SHORT RECAP (FOR PRESENTATION / RECITATION)
+-------------------------------------------------------------------------------
+"LAKAD uses a greedy least-time algorithm, specifically Dijkstra's
+algorithm, to find the fastest valid walking route on campus. The lines drawn
+on the map are modeled as a weighted undirected road graph whose nodes are
+building access points, named junctions, and intersections, and whose road
+segments have nonnegative walking-time costs inherited from their logical
+walkways. At each step the algorithm greedily expands the frontier node with
+the smallest known time, relaxes its neighbors, stores parents in a
+cameFrom map, and rebuilds the route by walking those parent links, which
+form a least-time path tree rooted at the start. Before search, admin rules
+remove closed walkways, admin-enabled closed weekdays, holidays, and
+non-accessible links when required. Data structures used are arrays for raw
+nodes, walkways, and road segments, hash maps for instant lookup and
+time/parent tables, Sets for the frontier and closed-edge lookup, and
+adjacency lists for the graph. It is not
+divide-and-conquer because nothing is recursively split; the answer is
+grown one best node at a time. On the application side, the same node/parent
+idea appears as the React component and route tree, and as the building ->
+office -> service hierarchy."
+===============================================================================
+
+-------------------------------------------------------------------------------
+8. RELATED DOCUMENT
+-------------------------------------------------------------------------------
+For a focused explanation of WHY the greedy / Dijkstra least-time approach
+was selected, including closure/accessibility filtering, admin schedule
+rules, and comparisons with BFS, DFS, A*, Bellman-Ford, Floyd-Warshall, and
+MST algorithms, see:
+
+   ALGORITHM_RATIONALE.md
+===============================================================================

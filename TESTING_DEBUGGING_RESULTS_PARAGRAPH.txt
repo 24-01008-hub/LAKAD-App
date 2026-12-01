@@ -1,0 +1,149 @@
+===============================================================================
+LAKAD APP - TESTING, DEBUGGING, AND RESULTS
+Paragraphed narrative version
+===============================================================================
+
+Project path: C:\Users\gkuri\Downloads\LAKAD APP
+Date: 2026-11-30
+
+-------------------------------------------------------------------------------
+OVERVIEW
+-------------------------------------------------------------------------------
+
+This report explains what testing was done for the LAKAD campus pathfinding
+application, what problems were encountered while testing, how those problems
+were investigated, and what the final results were. LAKAD is a React,
+TypeScript, and Vite web application that finds the least-time walking route
+between campus locations. Because no folder named "logs" and no .log files were
+found inside the project, the evidence in this report came from the build
+output, a preview-server HTTP check, a temporary automated test harness, and a
+review of the routing and schedule source files. The temporary harness was kept
+outside the project folder so the application itself was not changed.
+
+-------------------------------------------------------------------------------
+WHAT TESTING WAS DONE
+-------------------------------------------------------------------------------
+
+Testing started with the production build because it checks both TypeScript
+compilation and Vite bundling in one command. The command "npm run build" ran
+"tsc -b && vite build" successfully. Vite transformed 2094 modules, generated
+the production files inside the dist folder, and completed in about 6.26
+seconds. This confirmed that the source code has no TypeScript build errors and
+that the application can be packaged for deployment. The only issue in the
+build output was a warning that one JavaScript chunk is larger than 500 kB.
+This warning did not stop the build, but it identifies a possible performance
+improvement for later.
+
+After the build, a preview smoke test was performed by running the built app
+with Vite preview on 127.0.0.1 port 4173. The preview server started normally
+and reported its local address. An HTTP request to the root URL returned
+status 200, the response contained 655 bytes, and the HTML included the
+<div id="root"> element where React mounts the application. This showed that
+the production build is not only generated correctly but can also be served and
+opened successfully in a browser.
+
+A temporary automated harness was then used to test the actual routing and
+schedule logic rather than only the build. It imported the real TypeScript
+modules from the project, bundled them with esbuild, and executed them with
+Node.js. The harness checked that a normal route from the entrance to CICS is
+found with positive travel time, distance, and turn-by-turn steps. It verified
+that choosing the same start and destination returns a valid zero-hop route,
+and that an unknown destination returns a clear failure reason instead of
+crashing. It also checked that a manual campus closure blocks navigation, that
+closing a walkway used by a route makes the app avoid that walkway, and that
+accessibility mode either returns a step-free route or explains why no route is
+available.
+
+The harness also tested more advanced behavior. It confirmed that a route with
+a waypoint is split into two valid legs and still starts and ends at the correct
+places. It checked that route alternatives contain only successful routes, are
+deduplicated when two preferences produce the same path, and are limited to five
+results. Schedule testing confirmed that the default state leaves campus open,
+that a manual closure, a closed weekday, and a holiday each block campus
+navigation, and that an enabled walkway-closure rule becomes a closed edge set
+without closing the whole campus. An additional comparison across selectable
+nodes showed that the "time", "distance", and "hops" preferences really change
+the chosen path in many cases, not just the label shown in the interface.
+
+-------------------------------------------------------------------------------
+ERRORS ENCOUNTERED AND HOW THEY WERE DEBUGGED
+-------------------------------------------------------------------------------
+
+The first error was not in the application code but in the environment. When
+npm was run from PowerShell, Windows blocked the npm.ps1 script because script
+execution is disabled on the system. The error said that npm.ps1 could not be
+loaded because running scripts was disabled. Instead of changing the system
+execution policy, the npm.cmd file was called directly. This allowed the build
+and preview commands to run normally and kept the machine configuration
+unchanged.
+
+The second problem appeared in the first harness run, where an accessibility
+test expected a step-free route from AEB to RGO but the function returned no
+route. The initial reaction was to treat this as a possible routing bug, so the
+actual result was printed and inspected. The route result showed found = false
+and the reason "No step-free route is available with the current walkway
+closures." Reviewing the graph data showed that the AEB node has only one
+declared connection and that this connection is marked as not accessible.
+Therefore, when step-free-only routing is enabled, AEB has no usable neighbor
+and no route can exist. The application was behaving correctly by returning an
+explanatory reason. The test was corrected to expect this result, and a separate
+positive accessibility case from the entrance to CICS was added and passed.
+
+The third problem was another initially failed test involving route
+alternatives. The test expected the alternatives list to always include
+separate options labelled "time", "distance", and "hops". The printed result
+showed only the "time" option and one detour option. Source review showed that
+findRouteAlternatives removes duplicate paths by using the joined path as a
+unique key. For the tested entrance-to-CICS route, the distance and hops
+preferences produced exactly the same path as the time preference, so those
+duplicates were intentionally removed. Direct preference tests between other
+nodes confirmed that the preference logic itself works. The test was then
+updated to verify deduplication, successful alternatives only, the five-item
+limit, and direct preference differences.
+
+Another point investigated during debugging was the Vite chunk-size warning.
+The main JavaScript file was about 727.92 kB before gzip and 218.60 kB after
+gzip. This did not cause a failure, but it indicates that the main bundle
+includes heavy map and 3D dependencies such as Three.js, React Three Fiber,
+Leaflet, and Framer Motion. This was recorded as a non-blocking performance
+concern rather than an error. Finally, a search was made for log files and log
+folders, but none existed, so all findings had to rely on generated command
+output and direct runtime checks.
+
+-------------------------------------------------------------------------------
+RESULTS
+-------------------------------------------------------------------------------
+
+The final results were positive. TypeScript compilation and the production
+build passed. The preview server started successfully and served the
+application shell with HTTP status 200. The automated functional harness passed
+all 11 checks after the incorrect expectations were corrected. These checks
+covered normal routing, invalid input, same-location routing, campus closure,
+walkway closure, accessibility handling, waypoint routing, alternatives,
+schedule defaults, closure flags, and closure-rule conversion. No runtime crash
+was observed during testing.
+
+The debugging work showed that the application's routing behavior is consistent
+with its design. Campus closures block navigation, walkway closures influence
+route selection, accessibility mode produces either a valid step-free route or
+a clear reason, and alternative routes are deduplicated when they are identical.
+The preference system also proved to be functional, with 84 selectable-node
+pairs producing different paths depending on the chosen preference. The two
+initial harness failures were caused by overly strict test assumptions, not by
+defects in the application logic.
+
+The remaining issues are improvements rather than blockers. The project does
+not yet have a permanent automated test script in package.json, so the harness
+should be moved into the repository and exposed through an "npm test" command.
+The AEB step-free limitation should be addressed if that building is expected
+to be accessible, which would require adding or correcting an accessible edge
+in the graph data. The large main bundle should be improved with lazy loading
+or manual chunk splitting. If future debugging requires stored evidence, the
+application should also be given a lightweight logging system. Overall, LAKAD
+passed the performed testing and is functionally ready, with these
+recommendations intended to improve maintainability, accessibility coverage,
+and loading performance.
+
+===============================================================================
+END OF REPORT
+===============================================================================
